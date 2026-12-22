@@ -138,6 +138,14 @@ Exemplo completo de uma venda: [`examples/loja_whatsapp.py`](examples/loja_whats
 Ferramentas: `issue_receipt` e `verify_chain`. O `chain_file` é confinado
 a `ZAPPROOF_DIR` — path traversal e symlink para fora são recusados.
 
+Atenção ao modelo de ameaça: no MCP, a `authorization` (principal, escopo
+e alçada) é **declarada pelo chamador** nos argumentos da ferramenta. O
+recibo prova o que foi declarado e barra ação fora da alçada declarada —
+é trilha de auditoria, **não** enforcement contra um agente comprometido,
+que poderia declarar a alçada que quisesse. Enforcement de verdade exige
+a alçada vindo de configuração do servidor (ambiente/arquivo fora do
+alcance do agente), item do roadmap. Detalhes em [SECURITY.md](SECURITY.md).
+
 ## Especificação
 
 Formato do recibo v0.2 em [`schema/zapproof-v0.2.json`](schema/zapproof-v0.2.json)
@@ -159,6 +167,8 @@ tamanho, CLI e MCP via stdio. CI roda em Python 3.10, 3.11 e 3.12.
 
 ## Roadmap
 
+- Alçada por configuração do servidor MCP (enforcement, não só declaração
+  do chamador)
 - Carimbo de tempo confiável
 - Adaptadores para plataformas de agente de WhatsApp
 - Registro/descoberta do padrão para agentes

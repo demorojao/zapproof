@@ -16,7 +16,9 @@ construção, não um produto de compliance certificado.
   emissores simultâneos não bifurcam a cadeia.
 - **Alçada negando por padrão**: sem `allowed_actions` declarado, nada é
   autorizado; limite declarado exige o campo correspondente na ação
-  (quote sem preço, pix_charge sem Pix: recusado).
+  (quote sem preço, pix_charge sem Pix: recusado). O piso de preço
+  (`min_price_cents`) vale para o preço **efetivo** (cotado − desconto),
+  e desconto maior que o preço cotado é recusado.
 - **Allowlists**: chaves fora da lista em `agent`, `authorization`,
   `customer`, `action` e no recibo são recusadas — telefone cru e
   sinônimos (`telefone`, `whatsapp`, aninhados) não entram.
@@ -34,6 +36,17 @@ construção, não um produto de compliance certificado.
 
 ## Limites honestos
 
+- **No MCP, a autorização é declarada pelo chamador.** A `authorization`
+  (principal, escopo, alçada) vem nos argumentos de `issue_receipt`, ou
+  seja, do próprio agente. O recibo registra e assina essa declaração e
+  barra ação fora da alçada **declarada** — isso é trilha de auditoria,
+  não controle de acesso: um agente comprometido pode declarar uma alçada
+  maior e o recibo vai guardar a declaração dele, assinada. Enforcement
+  real exige a alçada vindo de configuração do servidor (variável de
+  ambiente/arquivo fora do alcance do agente); está no roadmap e, até lá,
+  trate a alçada do recibo como "o que o agente declarou", não como "o
+  que o operador concedeu". Na biblioteca, quem chama `issue_receipt`
+  deve passar a autorização vinda do operador, nunca montada pelo agente.
 - **Chave privada vazada forja tudo.** Quem pegar a seed privada emite
   recibos indistinguíveis dos legítimos, inclusive com data passada.
   Guarde fora do Git, com permissão 0600, idealmente em cofre/HSM, e

@@ -78,12 +78,13 @@ def verify_chain(receipts: Any, public_key: Any = None) -> list:
 
 
 def verify_chain_file(path: str, public_key: Any = None) -> list:
-    """Verifica o arquivo da cadeia. Arquivo corrompido, linha parcial ou
-    ilegível vira erro na lista, nunca exceção (N5). Sem chave pública
-    configurada, ConfigurationError continua levantando (falha fechado)."""
+    """Verifica o arquivo da cadeia. Arquivo corrompido, linha parcial,
+    JSON aninhado demais ou ilegível vira erro na lista, nunca exceção
+    (N5, 3ª auditoria). Sem chave pública configurada,
+    ConfigurationError continua levantando (falha fechado)."""
     expected_public = get_public_key(public_key)
     try:
         receipts = read_chain(path)
-    except (ValueError, OSError) as exc:
+    except (ValueError, OSError, RecursionError) as exc:
         return [f"arquivo de cadeia ilegível: {exc}"]
     return verify_chain(receipts, expected_public)

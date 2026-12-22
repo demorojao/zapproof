@@ -151,8 +151,11 @@ def sign(seed: bytes, message: bytes) -> bytes:
 
 
 def verify(public_key: bytes, message: bytes, signature: bytes) -> bool:
-    """Verifica assinatura Ed25519 só com a chave pública. Nunca levanta
-    exceção por entrada malformada: retorna False."""
+    """Verifica assinatura Ed25519 só com a chave pública, de forma
+    estrita: A e R no subgrupo de ordem prima e equação sem cofator
+    ([S]B == R + [k]A), sem maleabilidade por componente de ordem
+    pequena. Nunca levanta exceção por entrada malformada: retorna
+    False."""
     try:
         if not isinstance(public_key, (bytes, bytearray)) or len(public_key) != 32:
             return False
@@ -169,12 +172,20 @@ def verify(public_key: bytes, message: bytes, signature: bytes) -> bool:
         # Rejeita chave pública de ordem pequena / identidade.
         if _is_identity(a_point) or not _is_identity(_scalarmult(a_point, _L)):
             return False
+        # Verificação estrita (4ª auditoria): R também tem de estar no
+        # subgrupo de ordem prima L. Sem isto, somar um ponto de ordem
+        # pequena a R (R+T) gerava assinaturas maleáveis equivalentes
+        # que a equação cofactorada aceitava (o fator 8 anulava T).
+        if _is_identity(r_point) or not _is_identity(_scalarmult(r_point, _L)):
+            return False
         k = int.from_bytes(
             hashlib.sha512(signature[:32] + public_key + message).digest(), "little"
         ) % _L
-        # Equação cofactorada (RFC 8032 §5.1.7): [8][S]B == [8]R + [8][k]A
-        left = _scalarmult(_B, (8 * s) % (8 * _L))
-        right = _add(_scalarmult(r_point, 8), _scalarmult(a_point, (8 * k) % (8 * _L)))
+        # Equação sem cofator: [S]B == R + [k]A. Assinatura honesta
+        # (RFC 8032, inclusive as nossas) satisfaz a equação exata;
+        # variante com componente de ordem pequena, não.
+        left = _scalarmult(_B, s)
+        right = _add(r_point, _scalarmult(a_point, k))
         return _encode_point(left) == _encode_point(right)
     except Exception:
         return False

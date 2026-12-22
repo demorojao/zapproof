@@ -20,7 +20,7 @@ from typing import Any, Optional
 
 from . import ed25519
 
-VERSION = "0.2.1"
+VERSION = "0.2.4"
 SPEC_VERSION = "0.2"
 ZERO_HASH = "0" * 64
 
@@ -335,7 +335,10 @@ def check_authorization(action: dict, authorization: dict) -> None:
     Entrada malformada (limite como string, desconto negativo etc.) vira
     AuthorizationError, nunca TypeError (N2). O piso de preço é comparado
     com o preço efetivo (cotado - desconto), não só com o cotado (N1), e
-    desconto maior que o preço cotado é recusado (N10).
+    desconto maior que o preço cotado é recusado (N10). O piso também
+    incide sobre o valor do Pix: ação com Pix (ou pix_charge) e piso
+    declarado exige pix.amount_cents >= piso, senão o agente burlava o
+    piso cobrando um Pix simbólico (3ª auditoria).
     """
     if not isinstance(action, dict):
         raise AuthorizationError("action deve ser objeto: negar por padrão")
@@ -426,6 +429,23 @@ def check_authorization(action: dict, authorization: dict) -> None:
                 f"(cotado {quoted} - desconto {discount}) abaixo do "
                 f"piso autorizado de {min_price}"
             )
+    if min_price is not None and (
+        action.get("type") == "pix_charge" or "pix" in action
+    ):
+        # O valor efetivamente cobrado via Pix também respeita o piso:
+        # sem isto, promise/pix_charge com Pix de 100 centavos passava
+        # por baixo de um piso de 5000 (quoted alto ou ausente).
+        pix = action.get("pix")
+        if not isinstance(pix, dict) or not _is_int(pix.get("amount_cents")):
+            raise AuthorizationError(
+                "piso de preço declarado exige action.pix.amount_cents "
+                "presente (inteiro, centavos) em ação com Pix"
+            )
+        if pix["amount_cents"] < min_price:
+            raise AuthorizationError(
+                f"Pix de {pix['amount_cents']} centavos abaixo do "
+                f"piso autorizado de {min_price}"
+            )
     max_pix = limits.get("max_pix_cents")
     if max_pix is not None and (
         action.get("type") == "pix_charge" or "pix" in action
@@ -504,7 +524,11 @@ def issue_receipt(
 
 
 def _locked(path: str):
-    fh = open(path + ".lock", "a+", encoding="utf-8")
+    # O_NOFOLLOW (quando disponível): se o .lock for um symlink plantado,
+    # a abertura falha (ELOOP) em vez de travar/gravar no alvo do link.
+    flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(path + ".lock", flags, 0o666)
+    fh = os.fdopen(fd, "a+", encoding="utf-8")
 
     class _Lock:
         def __enter__(self):
@@ -525,15 +549,54 @@ def _append_locked(path: str, receipt: dict) -> None:
     line = canonical_json(receipt) + "\n"
     if len(line.encode("utf-8")) > MAX_LINE_BYTES:
         raise ValueError("recibo excede o tamanho máximo de linha")
-    with open(path, "a", encoding="utf-8") as fh:
+    # O_NOFOLLOW também no arquivo de dados (não só no .lock): se path
+    # for um symlink plantado — inclusive trocado entre a checagem da
+    # ponta e esta abertura (TOCTOU) — a abertura falha (ELOOP) em vez
+    # de anexar recibo no alvo do link.
+    flags = (os.O_WRONLY | os.O_CREAT | os.O_APPEND
+             | getattr(os, "O_NOFOLLOW", 0))
+    fd = os.open(path, flags, 0o666)
+    with os.fdopen(fd, "a", encoding="utf-8") as fh:
         fh.write(line)
         fh.flush()
         os.fsync(fh.fileno())
 
 
 def append_receipt(path: str, receipt: dict) -> None:
-    """Anexa recibo já emitido sob lock exclusivo, com fsync (H3/L1)."""
+    """Anexa recibo já emitido sob lock exclusivo, com fsync (H3/L1).
+
+    Contrato explícito: esta função NÃO emite nem autentica recibo.
+    Ela valida a estrutura (validate_structure: allowlists, campos
+    obrigatórios, formatos) e o encadeamento, mas NÃO confere hash,
+    assinatura Ed25519 nem alçada — recibo estruturalmente válido com
+    assinatura falsa seria anexado. Quem emite deve usar
+    issue_receipt()/issue_and_append() com a chave privada do operador;
+    quem recebe uma cadeia de terceiros deve verificar com
+    verify_chain()/verify_chain_file() e a chave pública esperada antes
+    de confiar nela. Nunca anexe recibo vindo de fonte não confiável
+    esperando que esta função o autentique.
+
+    Recibo estruturalmente inválido é recusado com ValueError antes de
+    qualquer gravação. Dentro do lock, confere que
+    receipt["prev_hash"] é exatamente o hash do último recibo da cadeia
+    (ou ZERO_HASH, se vazia/inexistente): recibo emitido contra outra
+    ponta — corrida, reuso ou bifurcação — também é recusado com
+    ValueError e nada é gravado (4ª auditoria).
+    """
+    errors = validate_structure(receipt)
+    if errors:
+        raise ValueError(
+            "recibo estruturalmente inválido, nada gravado: "
+            + "; ".join(errors)
+        )
     with _locked(path):
+        expected = last_hash(path)
+        prev = receipt.get("prev_hash") if isinstance(receipt, dict) else None
+        if prev != expected:
+            raise ValueError(
+                f"prev_hash {prev!r} não confere com a ponta atual da "
+                f"cadeia {expected!r}: recibo recusado, nada gravado"
+            )
         _append_locked(path, receipt)
 
 
@@ -544,13 +607,24 @@ def read_chain(path: str, *, max_line_bytes: int = MAX_LINE_BYTES,
 
     Linha corrompida/parcial (ex.: leitura concorrente com escrita) vira
     ValueError com o número da linha — nunca JSONDecodeError/
-    UnicodeDecodeError vazando para quem chama (N5). Quem verifica usa
+    UnicodeDecodeError vazando para quem chama (N5). JSON profundamente
+    aninhado (RecursionError do parser) e ValueError genérico do
+    json.loads (ex.: inteiro com dígitos demais) também viram esse
+    ValueError com a linha (3ª auditoria). Quem verifica usa
     verify_chain_file(), que converte isso em erro na lista.
+
+    O arquivo de dados é aberto com O_NOFOLLOW (quando disponível):
+    symlink plantado no lugar da cadeia faz a leitura falhar (ELOOP,
+    OSError) em vez de ler o alvo do link — fecha o TOCTOU entre uma
+    checagem de caminho anterior e esta abertura. Cadeia acessada por
+    symlink legítimo deve ser referenciada pelo caminho real.
     """
     receipts = []
     total = 0
     line_no = 0
-    with open(path, "rb") as fh:
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(path, flags)
+    with os.fdopen(fd, "rb") as fh:
         while True:
             raw = fh.readline(max_line_bytes + 2)
             if not raw:
@@ -559,7 +633,15 @@ def read_chain(path: str, *, max_line_bytes: int = MAX_LINE_BYTES,
             total += len(raw)
             if total > max_bytes:
                 raise ValueError("arquivo de cadeia excede o tamanho máximo")
-            if len(raw) > max_line_bytes + 1:
+            # Teto vale para o conteúdo, sem o terminador (\n ou \r\n):
+            # linha de max_line_bytes + 1 sem \n no EOF também estoura
+            # (off-by-one da 4ª auditoria, mesmo do MCP/N6).
+            content = raw
+            if content.endswith(b"\n"):
+                content = content[:-1]
+                if content.endswith(b"\r"):
+                    content = content[:-1]
+            if len(content) > max_line_bytes:
                 raise ValueError("linha da cadeia excede o tamanho máximo")
             line = raw.strip()
             if not line:
@@ -568,7 +650,10 @@ def read_chain(path: str, *, max_line_bytes: int = MAX_LINE_BYTES,
                 raise ValueError("cadeia excede o número máximo de recibos")
             try:
                 receipts.append(json.loads(line.decode("utf-8")))
-            except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+            except (ValueError, RecursionError) as exc:
+                # ValueError cobre JSONDecodeError, UnicodeDecodeError e
+                # erros genéricos do parser (ex.: limite de dígitos de
+                # inteiro); RecursionError cobre JSON aninhado demais.
                 raise ValueError(
                     f"linha {line_no} da cadeia não é JSON válido: {exc}"
                 ) from exc
@@ -576,6 +661,12 @@ def read_chain(path: str, *, max_line_bytes: int = MAX_LINE_BYTES,
 
 
 def last_hash(path: str) -> str:
+    """Hash da ponta da cadeia; ZERO_HASH se vazia/inexistente.
+
+    Ponta corrompida (último item sem hash SHA-256 válido) levanta
+    ValueError em vez de mascarar como cadeia vazia: anexar por cima de
+    cadeia quebrada falha fechado.
+    """
     try:
         chain = read_chain(path)
     except FileNotFoundError:
@@ -583,7 +674,12 @@ def last_hash(path: str) -> str:
     if not chain:
         return ZERO_HASH
     last = chain[-1]
-    return last["hash"] if isinstance(last, dict) and "hash" in last else ZERO_HASH
+    if not (isinstance(last, dict) and isinstance(last.get("hash"), str)
+            and _HEX64.match(last["hash"])):
+        raise ValueError(
+            "ponta da cadeia corrompida: último recibo sem hash válido"
+        )
+    return last["hash"]
 
 
 def issue_and_append(path: str, **issue_kwargs) -> dict:

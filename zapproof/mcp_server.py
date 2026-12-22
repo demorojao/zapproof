@@ -177,7 +177,13 @@ def main() -> None:
             continue
         try:
             request = json.loads(line.decode("utf-8"))
-        except (json.JSONDecodeError, UnicodeDecodeError):
+        except (ValueError, RecursionError):
+            # CRÍTICO (4ª auditoria): linha malformada não derruba o
+            # servidor. ValueError cobre JSONDecodeError,
+            # UnicodeDecodeError e o ValueError genérico do parser
+            # (ex.: inteiro com dígitos demais); RecursionError cobre
+            # JSON profundamente aninhado. Descarta a linha e segue
+            # atendendo as próximas requisições.
             continue
         response = handle(request)
         if response is not None:

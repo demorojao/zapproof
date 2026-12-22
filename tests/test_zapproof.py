@@ -1,4 +1,5 @@
 import copy
+import hashlib
 import json
 import os
 import subprocess
@@ -386,6 +387,266 @@ class TestReauditoriaDeepSeek(unittest.TestCase):
         check_authorization(
             {"type": "discount", "quoted_price_cents": 10000,
              "discount_cents": 10000}, auth)
+
+
+class TestTerceiraAuditoriaDeepSeek(unittest.TestCase):
+    """Regressões da 3ª auditoria: piso no Pix e recursão na leitura."""
+
+    def auth(self, **limits):
+        base = {"allowed_actions": ["quote", "discount", "pix_charge",
+                                    "promise"]}
+        base.update(limits)
+        return {"principal": "dono@loja.com.br", "scope": "vendas",
+                "limits": base}
+
+    def test_piso_incide_sobre_pix_em_promise_sem_quoted(self):
+        # Vetor da auditoria: promise com Pix de 100 e piso de 5000, sem
+        # quoted_price_cents, não pode passar por baixo do piso.
+        auth = self.auth(min_price_cents=5000)
+        with self.assertRaises(AuthorizationError):
+            check_authorization(
+                {"type": "promise", "promise": "fecho por Pix",
+                 "pix": {"amount_cents": 100, "txid": "t1"}}, auth)
+        # Pix exatamente no piso passa.
+        check_authorization(
+            {"type": "promise", "promise": "fecho por Pix",
+             "pix": {"amount_cents": 5000, "txid": "t1"}}, auth)
+
+    def test_piso_incide_sobre_pix_em_pix_charge_com_quoted_alto(self):
+        # Vetor da auditoria: quoted alto não salva Pix abaixo do piso.
+        auth = self.auth(min_price_cents=5000)
+        with self.assertRaises(AuthorizationError):
+            check_authorization(
+                {"type": "pix_charge", "quoted_price_cents": 10000,
+                 "pix": {"amount_cents": 100, "txid": "t1"}}, auth)
+        check_authorization(
+            {"type": "pix_charge", "quoted_price_cents": 10000,
+             "pix": {"amount_cents": 5000, "txid": "t1"}}, auth)
+
+    def test_piso_com_pix_malformado_nega_sem_typeerror(self):
+        auth = self.auth(min_price_cents=5000)
+        for action in (
+                {"type": "promise", "promise": "x", "pix": {"txid": "t"}},
+                {"type": "promise", "promise": "x",
+                 "pix": {"amount_cents": "5000", "txid": "t"}},
+                {"type": "promise", "promise": "x",
+                 "pix": {"amount_cents": True, "txid": "t"}},
+                {"type": "promise", "promise": "x", "pix": "nao-e-dict"},
+                {"type": "pix_charge", "quoted_price_cents": 10000}):
+            with self.assertRaises(AuthorizationError, msg=str(action)):
+                check_authorization(action, auth)
+
+    def test_read_chain_json_aninhado_demais_vira_valueerror(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "receipts.jsonl")
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write("[" * 10000 + "]" * 10000 + "\n")
+            with self.assertRaises(ValueError) as ctx:
+                read_chain(path)
+            self.assertNotIsInstance(ctx.exception, RecursionError)
+            self.assertIn("linha 1", str(ctx.exception))
+            # verify_chain_file nunca levanta: erro na lista.
+            errors = verify_chain_file(path, PUBLIC_HEX)
+            self.assertTrue(errors)
+            self.assertIn("ilegível", errors[0])
+
+    def test_read_chain_valueerror_generico_do_parser(self):
+        # Inteiro com dígitos demais: json.loads levanta ValueError que
+        # não é JSONDecodeError; também vira ValueError com a linha.
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "receipts.jsonl")
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write("9" * 5000 + "\n")
+            with self.assertRaises(ValueError) as ctx:
+                read_chain(path)
+            self.assertNotIsInstance(ctx.exception, json.JSONDecodeError)
+            self.assertIn("linha 1", str(ctx.exception))
+            errors = verify_chain_file(path, PUBLIC_HEX)
+            self.assertTrue(errors)
+            self.assertIn("ilegível", errors[0])
+
+
+class TestQuartaAuditoriaDeepSeek(unittest.TestCase):
+    """Regressões da 4ª auditoria: MCP, Ed25519 estrito, append, leitura."""
+
+    def test_mcp_linha_malformada_nao_derruba_servidor(self):
+        # CRÍTICO: JSON aninhado demais (RecursionError), inteiro com
+        # dígitos demais (ValueError genérico) e UTF-8 inválido no stdin
+        # são descartados; o servidor segue e responde a próxima linha.
+        root = os.path.join(os.path.dirname(__file__), "..")
+        request = json.dumps({"jsonrpc": "2.0", "id": 9,
+                              "method": "tools/list"})
+        entrada = (
+            ("[" * 10000 + "]" * 10000 + "\n").encode()
+            + ("9" * 5000 + "\n").encode()
+            + b"\xff\xfe nao-e-utf8\n"
+            + (request + "\n").encode()
+        )
+        proc = subprocess.run(
+            [sys.executable, "-m", "zapproof.mcp_server"],
+            input=entrada, capture_output=True, env=dict(os.environ),
+            cwd=root, timeout=30,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr.decode())
+        responses = [json.loads(line)
+                     for line in proc.stdout.decode().splitlines()]
+        self.assertEqual(len(responses), 1)
+        self.assertEqual(responses[0]["id"], 9)
+
+    def test_ed25519_verify_estrito_rejeita_r_fora_do_subgrupo(self):
+        # Variante maleável: R' = R + T, com T de ordem pequena (y=0,
+        # ordem 4) e S recalculado para o k' de R'. A equação
+        # cofactorada aceitava (o fator 8 anulava T); a verificação
+        # estrita (R no subgrupo de ordem L + equação sem cofator)
+        # rejeita. Assinatura honesta e vetor RFC continuam verificando.
+        seed = bytes.fromhex(
+            "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60")
+        public = ed25519.public_from_seed(seed)
+        msg = b"teste"
+        self.assertTrue(ed25519.verify(public, msg, ed25519.sign(seed, msg)))
+        h = hashlib.sha512(seed).digest()
+        a = ed25519._clamp(h)
+        r = int.from_bytes(
+            hashlib.sha512(h[32:] + msg).digest(), "little") % ed25519._L
+        r_point = ed25519._scalarmult(ed25519._B, r)
+        t_point = ed25519._decode_point((0).to_bytes(32, "little"))
+        self.assertTrue(
+            ed25519._is_identity(ed25519._scalarmult(t_point, 8)))
+        self.assertFalse(
+            ed25519._is_identity(ed25519._scalarmult(t_point, ed25519._L)))
+        r2_enc = ed25519._encode_point(ed25519._add(r_point, t_point))
+        k2 = int.from_bytes(
+            hashlib.sha512(r2_enc + public + msg).digest(),
+            "little") % ed25519._L
+        s2 = (r + k2 * a) % ed25519._L
+        variante = r2_enc + s2.to_bytes(32, "little")
+        self.assertNotEqual(variante[:32], ed25519.sign(seed, msg)[:32])
+        self.assertFalse(ed25519.verify(public, msg, variante))
+        # R = identidade também é rejeitado.
+        identidade = (1).to_bytes(32, "little")
+        self.assertFalse(ed25519.verify(
+            public, msg, identidade + (1).to_bytes(32, "little")))
+
+    def test_append_receipt_confere_prev_hash_na_ponta(self):
+        chain = make_chain(2)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "receipts.jsonl")
+            append_receipt(path, chain[0])
+            # Recibo de outra ponta (prev_hash estranho): recusado,
+            # nada gravado.
+            estranho = issue(
+                {"type": "quote", "quoted_price_cents": 10000},
+                prev_hash="f" * 64)
+            with self.assertRaises(ValueError):
+                append_receipt(path, estranho)
+            # Replay do primeiro (prev_hash zero com cadeia não vazia):
+            # recusado também.
+            with self.assertRaises(ValueError):
+                append_receipt(path, chain[0])
+            with self.assertRaises(ValueError):
+                append_receipt(path, "nao-e-dict")
+            self.assertEqual(len(read_chain(path)), 1)
+            self.assertEqual(verify_chain_file(path, PUBLIC_HEX), [])
+            # O próximo recibo certo encadeia normalmente.
+            append_receipt(path, chain[1])
+            self.assertEqual(verify_chain_file(path, PUBLIC_HEX), [])
+            # Em cadeia inexistente, prev_hash diferente de zero recusa
+            # e não cria o arquivo da cadeia.
+            novo = os.path.join(tmp, "novo.jsonl")
+            with self.assertRaises(ValueError):
+                append_receipt(novo, chain[1])
+            self.assertFalse(os.path.exists(novo))
+            # Ponta corrompida (JSON válido sem hash) falha fechado,
+            # não mascara como cadeia vazia.
+            corrompido = os.path.join(tmp, "corrompido.jsonl")
+            with open(corrompido, "w", encoding="utf-8") as fh:
+                fh.write('{"foo": 1}\n')
+            with self.assertRaises(ValueError):
+                append_receipt(corrompido, chain[0])
+
+    def test_read_chain_teto_sem_off_by_one_no_eof(self):
+        # Conteúdo de 8 bytes: teto 7 recusa com ou sem \n (antes, sem
+        # \n no EOF passava); teto 8 aceita sem terminador, com \n e
+        # com \r\n.
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "receipts.jsonl")
+            for dados, teto, ok in (
+                    (b'{"a": 1}', 7, False),
+                    (b'{"a": 1}\n', 7, False),
+                    (b'{"a": 1}', 8, True),
+                    (b'{"a": 1}\n', 8, True),
+                    (b'{"a": 1}\r\n', 8, True)):
+                with open(path, "wb") as fh:
+                    fh.write(dados)
+                if ok:
+                    self.assertEqual(
+                        read_chain(path, max_line_bytes=teto), [{"a": 1}],
+                        (dados, teto))
+                else:
+                    with self.assertRaises(ValueError, msg=str((dados, teto))):
+                        read_chain(path, max_line_bytes=teto)
+
+    @unittest.skipUnless(hasattr(os, "O_NOFOLLOW"), "sem O_NOFOLLOW")
+    def test_lock_symlink_plantado_falha_fechado(self):
+        [r] = make_chain(1)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "receipts.jsonl")
+            alvo = os.path.join(tmp, "alvo.txt")
+            with open(alvo, "w", encoding="utf-8") as fh:
+                fh.write("intacto")
+            os.symlink(alvo, path + ".lock")
+            with self.assertRaises(OSError):
+                append_receipt(path, r)
+            with open(alvo, encoding="utf-8") as fh:
+                self.assertEqual(fh.read(), "intacto")
+            self.assertFalse(os.path.exists(path))
+
+    @unittest.skipUnless(hasattr(os, "O_NOFOLLOW"), "sem O_NOFOLLOW")
+    def test_arquivo_de_dados_symlink_falha_fechado(self):
+        # O_NOFOLLOW também no arquivo de dados: symlink plantado no
+        # lugar da cadeia não é lido nem anexado pelo alvo (TOCTOU).
+        [r] = make_chain(1)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "receipts.jsonl")
+            alvo = os.path.join(tmp, "alvo.jsonl")
+            with open(alvo, "w", encoding="utf-8") as fh:
+                fh.write("intacto\n")
+            os.symlink(alvo, path)
+            with self.assertRaises(OSError):
+                read_chain(path)
+            # verify_chain_file converte em erro na lista, nunca levanta.
+            erros = verify_chain_file(path, PUBLIC_HEX)
+            self.assertTrue(erros)
+            self.assertIn("ilegível", erros[0])
+            with self.assertRaises(OSError):
+                append_receipt(path, r)
+            with self.assertRaises(OSError):
+                issue_and_append(
+                    path, agent=AGENT, authorization=AUTH,
+                    customer=CUSTOMER,
+                    action={"type": "quote", "quoted_price_cents": 10000},
+                    private_key=PRIVATE_HEX)
+            with open(alvo, encoding="utf-8") as fh:
+                self.assertEqual(fh.read(), "intacto\n")
+
+    def test_append_receipt_valida_estrutura_antes_de_gravar(self):
+        [r] = make_chain(1)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "receipts.jsonl")
+            for invalido in (
+                    {**r, "phone": "+5511999999999"},   # chave fora da allowlist
+                    {k: v for k, v in r.items() if k != "signature"},
+                    {**r, "spec_version": "0.1"},
+                    {},
+                    "nao-e-dict",
+            ):
+                with self.assertRaises(ValueError, msg=repr(invalido)[:80]):
+                    append_receipt(path, invalido)
+            # Nada gravado: nem o arquivo da cadeia foi criado.
+            self.assertFalse(os.path.exists(path))
+            # Recibo válido continua anexando normalmente.
+            append_receipt(path, r)
+            self.assertEqual(verify_chain_file(path, PUBLIC_HEX), [])
 
 
 class TestCanonicalNFC(unittest.TestCase):

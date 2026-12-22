@@ -22,6 +22,7 @@ from zapproof import (  # noqa: E402
     issue_receipt,
     make_customer,
     read_chain,
+    validate_structure,
     verify_chain,
     verify_chain_file,
     verify_phone,
@@ -266,6 +267,127 @@ class TestAlcadasNegaPorPadrao(unittest.TestCase):
             issue({"type": "discount", "quoted_price_cents": 10000})
 
 
+class TestReauditoriaDeepSeek(unittest.TestCase):
+    """Regressões da reauditoria da v0.2 (achados N1-N6, N10)."""
+
+    def auth(self, **limits):
+        base = {"allowed_actions": ["quote", "discount", "pix_charge"]}
+        base.update(limits)
+        return {"principal": "dono@loja.com.br", "scope": "vendas",
+                "limits": base}
+
+    def test_n1_piso_vale_para_preco_efetivo(self):
+        # quoted 10000 - desconto 9000 = 1000 < piso 5000: nega, mesmo com
+        # o preço cotado acima do piso.
+        auth = self.auth(min_price_cents=5000)
+        with self.assertRaises(AuthorizationError):
+            check_authorization(
+                {"type": "discount", "quoted_price_cents": 10000,
+                 "discount_cents": 9000}, auth)
+        # Mesmo com teto de desconto declarado, efetivo abaixo do piso nega.
+        auth = self.auth(min_price_cents=5000, max_discount_cents=1000)
+        with self.assertRaises(AuthorizationError):
+            check_authorization(
+                {"type": "discount", "quoted_price_cents": 5500,
+                 "discount_cents": 1000}, auth)
+        # Efetivo exatamente no piso passa.
+        check_authorization(
+            {"type": "discount", "quoted_price_cents": 6000,
+             "discount_cents": 1000}, auth)
+
+    def test_n2_limites_malformados_nao_levantam_typeerror(self):
+        action = {"type": "discount", "quoted_price_cents": 10000,
+                  "discount_cents": 500}
+        for limits in ({"max_discount_cents": "999"},
+                       {"min_price_cents": "5000"},
+                       {"max_pix_cents": "100"},
+                       {"max_discount_cents": 10.5},
+                       {"min_price_cents": True},
+                       {"max_discount_cents": -1}):
+            with self.assertRaises(AuthorizationError, msg=str(limits)):
+                check_authorization(action, self.auth(**limits))
+        # Ação malformada também vira AuthorizationError, não TypeError.
+        for bad_action in ({"type": "discount",
+                            "quoted_price_cents": "10000",
+                            "discount_cents": 500},
+                           {"type": "discount", "quoted_price_cents": 10000,
+                            "discount_cents": "500"},
+                           {"type": "pix_charge",
+                            "pix": {"amount_cents": "100", "txid": "t"}},
+                           "nao-e-dict", None):
+            with self.assertRaises(AuthorizationError, msg=str(bad_action)):
+                check_authorization(
+                    bad_action,
+                    self.auth(max_discount_cents=2000, min_price_cents=5000,
+                              max_pix_cents=100000))
+
+    def test_n3_chaves_de_tipos_mistos_nao_explodem(self):
+        [r] = make_chain(1)
+        casos = [
+            {**r, 1: "a", "z": "b"},
+            {**r, "agent": {**AGENT, 1: "a", "z": "b"}},
+            {**r, "customer": {**CUSTOMER, (1, 2): "a", "z": "b"}},
+            {1: "a", "z": "b"},
+        ]
+        for caso in casos:
+            self.assertTrue(validate_structure(caso), caso)
+            self.assertTrue(verify_receipt(caso, PUBLIC_HEX), caso)
+
+    def test_n4_ed25519_rejeita_x_zero_sign_um(self):
+        # y=1, x=0, bit de sinal 1: codificação não canônica (RFC 8032
+        # §5.1.3). Decodificar deve falhar; verify retorna False.
+        nao_canonico = (1 | (1 << 255)).to_bytes(32, "little")
+        with self.assertRaises(ValueError):
+            ed25519._decode_point(nao_canonico)
+        seed = bytes.fromhex(
+            "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60")
+        public = ed25519.public_from_seed(seed)
+        signature = ed25519.sign(seed, b"")
+        self.assertFalse(ed25519.verify(nao_canonico, b"", signature))
+        self.assertFalse(
+            ed25519.verify(public, b"", nao_canonico + signature[32:]))
+        # A codificação canônica do mesmo ponto (sign=0) decodifica.
+        canonico = (1).to_bytes(32, "little")
+        ed25519._decode_point(canonico)
+
+    def test_n5_arquivo_corrompido_vira_erro_na_lista(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "receipts.jsonl")
+            for r in make_chain(2):
+                append_receipt(path, r)
+            with open(path, "a", encoding="utf-8") as fh:
+                fh.write('{"linha": parcial, sem fechar\n')
+            errors = verify_chain_file(path, PUBLIC_HEX)
+            self.assertTrue(errors)
+            self.assertIn("ilegível", errors[0])
+            # read_chain levanta ValueError tipado, não JSONDecodeError cru.
+            with self.assertRaises(ValueError) as ctx:
+                read_chain(path)
+            self.assertNotIsInstance(ctx.exception, json.JSONDecodeError)
+            self.assertIn("linha 3", str(ctx.exception))
+            # Arquivo inexistente também vira erro na lista.
+            self.assertTrue(verify_chain_file(
+                os.path.join(tmp, "nao-existe.jsonl"), PUBLIC_HEX))
+
+    def test_n10_desconto_maior_que_preco_recusado(self):
+        auth = self.auth()  # sem limites monetários: mesmo assim nega
+        with self.assertRaises(AuthorizationError):
+            check_authorization(
+                {"type": "discount", "quoted_price_cents": 10000,
+                 "discount_cents": 10001}, auth)
+        with self.assertRaises(ValueError):
+            issue_receipt(
+                agent=AGENT, authorization=auth, customer=CUSTOMER,
+                action={"type": "discount", "quoted_price_cents": 10000,
+                        "discount_cents": 10001},
+                private_key=PRIVATE_HEX)
+        # Desconto igual ao preço (efetivo zero) sem piso declarado passa
+        # na alçada; com piso, o N1 barra.
+        check_authorization(
+            {"type": "discount", "quoted_price_cents": 10000,
+             "discount_cents": 10000}, auth)
+
+
 class TestCanonicalNFC(unittest.TestCase):
     def test_nfc_e_nfd_mesmo_hash(self):
         nfc = unicodedata.normalize("NFC", "promoção")
@@ -400,6 +522,37 @@ class TestMCP(unittest.TestCase):
         self.assertEqual(len(responses), 2)
         self.assertIn("error", responses[0])
         self.assertEqual(responses[1]["id"], 9)
+
+    def test_stdin_teto_de_linha_sem_off_by_one(self):
+        # N6: linha de MAX_LINE_BYTES + 1 sem \n no EOF é recusada;
+        # linha válida com exatamente MAX_LINE_BYTES é aceita.
+        from zapproof.core import MAX_LINE_BYTES
+        root = os.path.join(os.path.dirname(__file__), "..")
+        proc = subprocess.run(
+            [sys.executable, "-m", "zapproof.mcp_server"],
+            input="x" * (MAX_LINE_BYTES + 1),
+            capture_output=True, text=True, env=dict(os.environ),
+            cwd=root, timeout=30,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        responses = [json.loads(line) for line in proc.stdout.splitlines()]
+        self.assertEqual(len(responses), 1)
+        self.assertIn("error", responses[0])
+
+        request = json.dumps({"jsonrpc": "2.0", "id": 7,
+                              "method": "tools/list"})
+        padded = request + " " * (MAX_LINE_BYTES - len(request))
+        self.assertEqual(len(padded), MAX_LINE_BYTES)
+        proc = subprocess.run(
+            [sys.executable, "-m", "zapproof.mcp_server"],
+            input=padded + "\n",
+            capture_output=True, text=True, env=dict(os.environ),
+            cwd=root, timeout=30,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        responses = [json.loads(line) for line in proc.stdout.splitlines()]
+        self.assertEqual(len(responses), 1)
+        self.assertEqual(responses[0]["id"], 7)
 
 
 class TestCLI(unittest.TestCase):

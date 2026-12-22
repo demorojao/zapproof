@@ -1,0 +1,239 @@
+{
+  "$id": "https://github.com/demorojao/zapproof/schema/zapproof-v0.2.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ZapProof Receipt v0.2",
+  "description": "Recibo verificável de uma ação de agente de IA que vende pelo WhatsApp no Brasil. Assinatura Ed25519; telefone só como HMAC com pepper do tenant + salt por recibo.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "spec",
+    "spec_version",
+    "receipt_id",
+    "issued_at",
+    "agent",
+    "authorization",
+    "customer",
+    "action",
+    "prev_hash",
+    "hash",
+    "signature"
+  ],
+  "properties": {
+    "spec": {
+      "const": "zapproof"
+    },
+    "spec_version": {
+      "const": "0.2"
+    },
+    "receipt_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "issued_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "agent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "name",
+        "operator"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "operator": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Empresa/pessoa responsável pelo agente"
+        }
+      }
+    },
+    "authorization": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "principal",
+        "scope",
+        "limits"
+      ],
+      "properties": {
+        "principal": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Quem autorizou o agente a agir"
+        },
+        "scope": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Escopo autorizado, em linguagem humana"
+        },
+        "limits": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "allowed_actions"
+          ],
+          "properties": {
+            "allowed_actions": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "enum": [
+                  "quote",
+                  "discount",
+                  "pix_charge",
+                  "order_created",
+                  "promise",
+                  "handoff_human",
+                  "consent",
+                  "refund",
+                  "cancellation"
+                ]
+              }
+            },
+            "max_discount_cents": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "min_price_cents": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "max_pix_cents": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        }
+      }
+    },
+    "customer": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Nunca o telefone cru: HMAC-SHA256 com pepper do tenant + salt aleatório por recibo (LGPD).",
+      "required": [
+        "phone_hash",
+        "phone_salt",
+        "lgpd_consent"
+      ],
+      "properties": {
+        "phone_hash": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "phone_salt": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{32}$"
+        },
+        "lgpd_consent": {
+          "type": "boolean"
+        }
+      }
+    },
+    "action": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "type": {
+          "enum": [
+            "quote",
+            "discount",
+            "pix_charge",
+            "order_created",
+            "promise",
+            "handoff_human",
+            "consent",
+            "refund",
+            "cancellation"
+          ]
+        },
+        "quoted_price_cents": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Preço falado ao cliente, em centavos"
+        },
+        "discount_cents": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "pix": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "amount_cents",
+            "txid"
+          ],
+          "properties": {
+            "amount_cents": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "txid": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        "order_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "promise": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Promessa feita ao cliente (prazo, condição)"
+        },
+        "reversible": {
+          "type": "boolean",
+          "description": "A ação pode ser desfeita?"
+        }
+      }
+    },
+    "prev_hash": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "Hash do recibo anterior; zeros no primeiro"
+    },
+    "hash": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "SHA-256 do JSON canônico NFC do recibo sem hash/assinatura"
+    },
+    "signature": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "alg",
+        "public_key",
+        "value"
+      ],
+      "properties": {
+        "alg": {
+          "const": "Ed25519"
+        },
+        "public_key": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "description": "Chave pública do emissor; verificar exige a chave esperada, não só a embutida"
+        },
+        "value": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{128}$",
+          "description": "Assinatura Ed25519 sobre o hash, em hex"
+        }
+      }
+    }
+  }
+}

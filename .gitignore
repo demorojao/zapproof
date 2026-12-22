@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+*.egg-info/
+build/
+dist/
+.venv/
+receipts.jsonl
+*.jsonl
+.env
+*.key
+zapproof-private.key
+*.jsonl.lock

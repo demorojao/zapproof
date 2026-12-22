@@ -24,7 +24,10 @@ TOOLS = [
             "Emite um recibo ZapProof assinado com Ed25519 e encadeado para "
             "uma ação de agente de WhatsApp (preço falado, desconto, Pix, "
             "pedido, promessa, handoff, consentimento LGPD). Barra ação fora "
-            "da alçada autorizada. chain_file é relativo a ZAPPROOF_DIR."
+            "da alçada declarada na chamada: a authorization vem do chamador, "
+            "então o recibo é trilha de auditoria da declaração, não "
+            "enforcement contra agente comprometido (ver SECURITY.md). "
+            "chain_file é relativo a ZAPPROOF_DIR."
         ),
         "inputSchema": {
             "type": "object",
@@ -144,14 +147,25 @@ def handle(request: dict):
     return _error(req_id, -32601, f"método não suportado: {method}")
 
 
+def _content_len(raw: bytes) -> int:
+    """Tamanho da linha sem o terminador (\\n ou \\r\\n)."""
+    if raw.endswith(b"\n"):
+        raw = raw[:-1]
+        if raw.endswith(b"\r"):
+            raw = raw[:-1]
+    return len(raw)
+
+
 def main() -> None:
     stdin = sys.stdin.buffer
     while True:
         raw = stdin.readline(MAX_LINE_BYTES + 2)
         if not raw:
             break
-        if len(raw) > MAX_LINE_BYTES + 1:
-            # M4: linha gigante — descarta o restante dela e responde erro.
+        if _content_len(raw) > MAX_LINE_BYTES:
+            # M4/N6: conteúdo acima do teto — inclusive linha de
+            # MAX_LINE_BYTES + 1 sem \\n no EOF, que antes passava.
+            # Descarta o restante dela e responde erro.
             while raw and not raw.endswith(b"\n"):
                 raw = stdin.readline(MAX_LINE_BYTES + 2)
             response = _error(None, -32600, "linha excede o tamanho máximo")

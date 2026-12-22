@@ -8,7 +8,6 @@ from typing import Any
 from . import ed25519
 from .core import (
     ZERO_HASH,
-    AuthorizationError,
     check_authorization,
     compute_hash,
     get_public_key,
@@ -51,7 +50,7 @@ def verify_receipt(receipt: Any, public_key: Any = None) -> list:
     # Recibo assinado fora da alçada declarada também é problema.
     try:
         check_authorization(receipt["action"], receipt["authorization"])
-    except AuthorizationError as exc:
+    except ValueError as exc:  # AuthorizationError é subclasse
         errors.append(f"fora da alçada declarada: {exc}")
     return errors
 
@@ -79,4 +78,12 @@ def verify_chain(receipts: Any, public_key: Any = None) -> list:
 
 
 def verify_chain_file(path: str, public_key: Any = None) -> list:
-    return verify_chain(read_chain(path), public_key)
+    """Verifica o arquivo da cadeia. Arquivo corrompido, linha parcial ou
+    ilegível vira erro na lista, nunca exceção (N5). Sem chave pública
+    configurada, ConfigurationError continua levantando (falha fechado)."""
+    expected_public = get_public_key(public_key)
+    try:
+        receipts = read_chain(path)
+    except (ValueError, OSError) as exc:
+        return [f"arquivo de cadeia ilegível: {exc}"]
+    return verify_chain(receipts, expected_public)

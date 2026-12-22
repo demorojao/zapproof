@@ -91,6 +91,10 @@ def _decode_point(data: bytes):
     if y >= _Q:
         raise ValueError("coordenada y fora do campo")
     x = _xrecover(y)
+    if x == 0 and sign == 1:
+        # RFC 8032 §5.1.3: x=0 com bit de sinal 1 é codificação não
+        # canônica (maleabilidade); decodificação deve falhar.
+        raise ValueError("codificação não canônica (x=0, sign=1)")
     if (x & 1) != sign:
         x = _Q - x
     # Confere a equação da curva: -x^2 + y^2 = 1 + d x^2 y^2

@@ -20,7 +20,7 @@ from typing import Any, Optional
 
 from . import ed25519
 
-VERSION = "0.2.0"
+VERSION = "0.2.1"
 SPEC_VERSION = "0.2"
 ZERO_HASH = "0" * 64
 
@@ -203,7 +203,10 @@ def _is_int(value: Any) -> bool:
 def _check_allowlist(obj: Any, allowed: frozenset, label: str) -> list:
     if not isinstance(obj, dict):
         return [f"{label} deve ser objeto"]
-    extra = sorted(set(obj) - allowed)
+    # Chaves podem vir de chamada de biblioteca com tipos mistos (int, str,
+    # tupla...): ordenar por repr nunca levanta TypeError (N3) e mantém o
+    # contrato "validate_structure/verify nunca levantam".
+    extra = sorted(set(obj) - allowed, key=repr)
     if extra:
         return [f"{label} com chave(s) não permitida(s): {extra}"]
     return []
@@ -289,6 +292,12 @@ def validate_structure(receipt: Any) -> list:
             if field in action and not (_is_int(action[field])
                                         and action[field] >= 0):
                 errors.append(f"action.{field} deve ser inteiro >= 0 (centavos)")
+        if (_is_int(action.get("quoted_price_cents"))
+                and _is_int(action.get("discount_cents"))
+                and action["discount_cents"] > action["quoted_price_cents"]):
+            errors.append(
+                "action.discount_cents maior que action.quoted_price_cents"
+            )
         if "pix" in action:
             pix = action["pix"]
             errors += _check_allowlist(pix, PIX_KEYS, "action.pix")
@@ -321,9 +330,21 @@ def validate_structure(receipt: Any) -> list:
 
 def check_authorization(action: dict, authorization: dict) -> None:
     """Nega por padrão (H1): sem alçada declarada não autoriza; limite
-    presente exige o campo correspondente presente na ação."""
+    presente exige o campo correspondente presente na ação.
+
+    Entrada malformada (limite como string, desconto negativo etc.) vira
+    AuthorizationError, nunca TypeError (N2). O piso de preço é comparado
+    com o preço efetivo (cotado - desconto), não só com o cotado (N1), e
+    desconto maior que o preço cotado é recusado (N10).
+    """
+    if not isinstance(action, dict):
+        raise AuthorizationError("action deve ser objeto: negar por padrão")
     if not isinstance(authorization, dict) or not authorization:
         raise AuthorizationError("authorization vazia: negar por padrão")
+    extra_auth = _check_allowlist(authorization, AUTHORIZATION_KEYS,
+                                  "authorization")
+    if extra_auth:
+        raise AuthorizationError("; ".join(extra_auth))
     if not (isinstance(authorization.get("principal"), str)
             and authorization["principal"]):
         raise AuthorizationError("authorization.principal obrigatório")
@@ -335,14 +356,45 @@ def check_authorization(action: dict, authorization: dict) -> None:
         raise AuthorizationError(
             "authorization.limits obrigatório: sem alçada declarada, negar"
         )
+    extra_limits = _check_allowlist(limits, LIMIT_KEYS, "authorization.limits")
+    if extra_limits:
+        raise AuthorizationError("; ".join(extra_limits))
     allowed = limits.get("allowed_actions")
-    if not (isinstance(allowed, list) and allowed):
+    if not (isinstance(allowed, list) and allowed
+            and all(isinstance(a, str) and a in ACTION_TYPES for a in allowed)):
         raise AuthorizationError(
-            "limits.allowed_actions obrigatório e não vazio: negar por padrão"
+            "limits.allowed_actions obrigatório, não vazio e só com tipos "
+            "de ação válidos: negar por padrão"
         )
+    for field in ("max_discount_cents", "min_price_cents", "max_pix_cents"):
+        if field in limits and not (_is_int(limits[field])
+                                    and limits[field] >= 0):
+            raise AuthorizationError(
+                f"limits.{field} deve ser inteiro >= 0 (centavos); "
+                f"recebido: {limits[field]!r}"
+            )
+    for field in ("quoted_price_cents", "discount_cents"):
+        if field in action and not (_is_int(action[field])
+                                    and action[field] >= 0):
+            raise AuthorizationError(
+                f"action.{field} deve ser inteiro >= 0 (centavos); "
+                f"recebido: {action[field]!r}"
+            )
     if action.get("type") not in allowed:
         raise AuthorizationError(
-            f"ação '{action.get('type')}' fora da alçada; permitidas: {sorted(allowed)}"
+            f"ação {action.get('type')!r} fora da alçada; "
+            f"permitidas: {sorted(allowed)}"
+        )
+    quoted = action.get("quoted_price_cents")
+    discount = action.get("discount_cents", 0)
+    if "discount_cents" in action and not _is_int(quoted):
+        raise AuthorizationError(
+            "desconto declarado exige action.quoted_price_cents presente"
+        )
+    if "discount_cents" in action and discount > quoted:
+        raise AuthorizationError(
+            f"desconto de {discount} centavos maior que o preço cotado "
+            f"de {quoted} centavos"
         )
     max_discount = limits.get("max_discount_cents")
     if max_discount is not None and (
@@ -352,9 +404,9 @@ def check_authorization(action: dict, authorization: dict) -> None:
             raise AuthorizationError(
                 "limite de desconto declarado exige action.discount_cents presente"
             )
-        if action["discount_cents"] > max_discount:
+        if discount > max_discount:
             raise AuthorizationError(
-                f"desconto de {action['discount_cents']} centavos acima do "
+                f"desconto de {discount} centavos acima do "
                 f"limite de {max_discount}"
             )
     min_price = limits.get("min_price_cents")
@@ -362,13 +414,16 @@ def check_authorization(action: dict, authorization: dict) -> None:
         action.get("type") in ("quote", "discount", "pix_charge", "order_created")
         or "quoted_price_cents" in action
     ):
-        if not _is_int(action.get("quoted_price_cents")):
+        if not _is_int(quoted):
             raise AuthorizationError(
                 "piso de preço declarado exige action.quoted_price_cents presente"
             )
-        if action["quoted_price_cents"] < min_price:
+        # N1: o piso vale para o preço que o cliente efetivamente paga.
+        effective_price = quoted - discount
+        if effective_price < min_price:
             raise AuthorizationError(
-                f"preço de {action['quoted_price_cents']} centavos abaixo do "
+                f"preço efetivo de {effective_price} centavos "
+                f"(cotado {quoted} - desconto {discount}) abaixo do "
                 f"piso autorizado de {min_price}"
             )
     max_pix = limits.get("max_pix_cents")
@@ -379,6 +434,10 @@ def check_authorization(action: dict, authorization: dict) -> None:
         if not isinstance(pix, dict) or not _is_int(pix.get("amount_cents")):
             raise AuthorizationError(
                 "limite de Pix declarado exige action.pix.amount_cents presente"
+            )
+        if pix["amount_cents"] < 0:
+            raise AuthorizationError(
+                "action.pix.amount_cents deve ser inteiro >= 0 (centavos)"
             )
         if pix["amount_cents"] > max_pix:
             raise AuthorizationError(
@@ -481,14 +540,22 @@ def append_receipt(path: str, receipt: dict) -> None:
 def read_chain(path: str, *, max_line_bytes: int = MAX_LINE_BYTES,
                max_receipts: int = MAX_CHAIN_RECEIPTS,
                max_bytes: int = MAX_CHAIN_BYTES) -> list:
-    """Lê a cadeia com tetos de tamanho (M4); estourar é erro."""
+    """Lê a cadeia com tetos de tamanho (M4); estourar é erro.
+
+    Linha corrompida/parcial (ex.: leitura concorrente com escrita) vira
+    ValueError com o número da linha — nunca JSONDecodeError/
+    UnicodeDecodeError vazando para quem chama (N5). Quem verifica usa
+    verify_chain_file(), que converte isso em erro na lista.
+    """
     receipts = []
     total = 0
+    line_no = 0
     with open(path, "rb") as fh:
         while True:
             raw = fh.readline(max_line_bytes + 2)
             if not raw:
                 break
+            line_no += 1
             total += len(raw)
             if total > max_bytes:
                 raise ValueError("arquivo de cadeia excede o tamanho máximo")
@@ -499,7 +566,12 @@ def read_chain(path: str, *, max_line_bytes: int = MAX_LINE_BYTES,
                 continue
             if len(receipts) >= max_receipts:
                 raise ValueError("cadeia excede o número máximo de recibos")
-            receipts.append(json.loads(line.decode("utf-8")))
+            try:
+                receipts.append(json.loads(line.decode("utf-8")))
+            except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+                raise ValueError(
+                    f"linha {line_no} da cadeia não é JSON válido: {exc}"
+                ) from exc
     return receipts
 
 

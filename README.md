@@ -167,6 +167,12 @@ tamanho, CLI e MCP via stdio. CI roda em Python 3.10, 3.11 e 3.12.
 
 ## Roadmap
 
+- Campo monetário estruturado e obrigatório para `promise` e `refund`
+  (nova versão da spec): hoje essas ações não exigem valor, então os
+  limites monetários da alçada só incidem se a ação trouxer
+  `quoted_price_cents`/`pix` — promessa de preço só no texto e estorno
+  sem valor são registrados, mas não barrados. Lacuna conhecida,
+  detalhada em [SECURITY.md](SECURITY.md)
 - Alçada por configuração do servidor MCP (enforcement, não só declaração
   do chamador)
 - Carimbo de tempo confiável

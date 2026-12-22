@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "zapproof"
-version = "0.2.1"
+version = "0.2.4"
 description = "Recibo verificável para agentes de IA que vendem pelo WhatsApp no Brasil"
 readme = "README.md"
 license = { text = "Apache-2.0" }

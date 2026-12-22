@@ -11,8 +11,9 @@ construção, não um produto de compliance certificado.
   contra os vetores oficiais, zero dependências.
 - **Integridade**: qualquer alteração num recibo (preço, desconto, Pix,
   promessa) quebra o hash SHA-256 e a verificação falha.
-- **Encadeamento**: remover ou reordenar recibos quebra a cadeia
-  `prev_hash -> hash`. Emissão sob lock exclusivo com fsync, então
+- **Encadeamento**: remover ou reordenar recibos do meio quebra a cadeia
+  `prev_hash -> hash` (truncar o fim é outro caso — ver "Truncamento e
+  fork" nos limites). Emissão sob lock exclusivo com fsync, então
   emissores simultâneos não bifurcam a cadeia.
 - **Alçada negando por padrão**: sem `allowed_actions` declarado, nada é
   autorizado; limite declarado exige o campo correspondente na ação
@@ -65,6 +66,34 @@ construção, não um produto de compliance certificado.
   candidatos contra os hashes (o salt por recibo impede tabela pronta,
   mas não impede testar um número específico). Proteja o pepper como
   segredo do tenant.
+- **Lacuna de spec: `promise` e `refund` sem campo monetário
+  estruturado.** Na spec v0.2, `promise` exige só o texto da promessa e
+  `refund` só o `order_id` — não há campo de valor obrigatório. Os
+  limites monetários da alçada (`min_price_cents`, `max_pix_cents`,
+  `max_discount_cents`) só incidem quando a ação traz
+  `quoted_price_cents`/`discount_cents`/`pix.amount_cents`; uma promessa
+  de preço só no texto ("fecho por R$ 1") ou um estorno de qualquer valor
+  são registrados e assinados, mas **não** são barrados pela alçada.
+  Quem usa deve incluir os campos monetários na ação sempre que houver
+  valor envolvido. Fechar a lacuna — campo de valor estruturado e
+  obrigatório para `promise`/`refund`, com os limites incidindo sobre
+  ele — é item de roadmap e exige nova versão da spec.
+- **Truncamento e fork não são detectados pela verificação sozinha.**
+  `verify_chain`/`verify_chain_file` provam a integridade **interna** da
+  cadeia apresentada: cada recibo íntegro, assinado pela chave esperada
+  e encadeado no anterior. Mas apagar os últimos recibos (truncamento)
+  deixa um prefixo perfeitamente válido, e quem tem a chave privada
+  pode manter duas cadeias divergentes a partir do mesmo ponto (fork),
+  cada uma internamente válida. Nada dentro do arquivo distingue "a
+  cadeia inteira" de "um prefixo dela". Para detectar truncamento ou
+  fork, ancore periodicamente o último hash (a ponta da cadeia) fora do
+  alcance de quem opera o agente — por exemplo, publicar/enviar esse
+  hash para um sistema independente, registro externo ou outra parte —
+  e, ao verificar, exija que a cadeia apresentada termine exatamente
+  no hash ancorado (ou o contenha como ancestral, se tiver crescido
+  desde a âncora). Sem âncora externa, trate a verificação como prova
+  de que aqueles recibos não foram alterados, não como prova de que
+  nenhum recibo foi omitido.
 - **Sem carimbo de tempo confiável.** `issued_at` é o relógio de quem emite.
 - **Não é parecer jurídico.** Não substitui nota fiscal, contrato nem
   orientação sobre LGPD/Código de Defesa do Consumidor.

@@ -1,0 +1,45 @@
+"""ZapProof — recibo verificável para agentes de IA que vendem no WhatsApp."""
+from .core import (
+    ACTION_TYPES,
+    AuthorizationError,
+    ConfigurationError,
+    VERSION,
+    append_receipt,
+    canonical_json,
+    check_authorization,
+    generate_keypair,
+    hash_phone,
+    issue_and_append,
+    issue_receipt,
+    last_hash,
+    make_customer,
+    public_key_from_private,
+    read_chain,
+    validate_structure,
+    verify_phone,
+)
+from .verify import verify_chain, verify_chain_file, verify_receipt
+
+__version__ = VERSION
+__all__ = [
+    "ACTION_TYPES",
+    "AuthorizationError",
+    "ConfigurationError",
+    "__version__",
+    "append_receipt",
+    "canonical_json",
+    "check_authorization",
+    "generate_keypair",
+    "hash_phone",
+    "issue_and_append",
+    "issue_receipt",
+    "last_hash",
+    "make_customer",
+    "public_key_from_private",
+    "read_chain",
+    "validate_structure",
+    "verify_chain",
+    "verify_chain_file",
+    "verify_phone",
+    "verify_receipt",
+]

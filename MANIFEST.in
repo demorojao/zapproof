@@ -1,0 +1,5 @@
+include README.md README.en.md LICENSE SECURITY.md CHANGELOG.md CASE.md
+recursive-include schema *.json
+recursive-include docs *.html *.json
+recursive-include examples *.py
+recursive-include scripts *.py

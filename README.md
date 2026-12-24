@@ -165,6 +165,19 @@ pública, adulteração, quebra de cadeia, alçada negando por padrão,
 allowlists, pepper/salt de telefone, concorrência com lock, limites de
 tamanho, CLI e MCP via stdio. CI roda em Python 3.10, 3.11 e 3.12.
 
+## Demo pública, eval adversarial e observabilidade
+
+- Demo: https://demorojao.github.io/zapproof/ (GitHub Pages, pasta `docs/`)
+- Eval adversarial reproduzível: **13/13 ataques bloqueados** + 2 controles
+  positivos (preço adulterado, remoção/reordenação/replay de recibo,
+  assinatura forjada, alçada estourada, falha fechada sem chave, telefone
+  sem vazar). Rode: `python3 scripts/eval_adversarial.py`
+- Logs estruturados JSON sem PII: `from zapproof import trace_issue, log_verify`
+- Case curto: [CASE.md](CASE.md)
+
+Publicação no PyPI preparada (metadados/classifiers/MANIFEST), aguardando
+credencial e aprovação do autor — hoje instale pelo GitHub.
+
 ## Roadmap
 
 - Campo monetário estruturado e obrigatório para `promise` e `refund`

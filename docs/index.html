@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="pt-BR"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ZapProof — recibo verificável para agente de WhatsApp</title>
+<style>body{font-family:system-ui,sans-serif;background:#0b1220;color:#e8eefc;margin:0;padding:2rem 1rem}
+main{max-width:820px;margin:auto}h1{font-size:2.2rem}.card{background:#141e33;border:1px solid #26365c;border-radius:14px;padding:1.2rem;margin:1rem 0}
+.num{font-size:2rem;font-weight:800;color:#7ee2a8}code{background:#0b1220;padding:.15rem .4rem;border-radius:6px}
+a{color:#8ab4ff}.limite{border-color:#8a6d2f}</style></head>
+<body><main>
+<h1>ZapProof</h1>
+<p><strong>Log editável é história. Recibo verificável é prova.</strong></p>
+<p>O agente prometeu preço, deu desconto e gerou Pix no WhatsApp. Depois o cliente diz que era outro preço. O ZapProof emite recibo assinado com Ed25519 e encadeado a cada ação — qualquer um com a chave pública verifica offline. Adulterou um dígito, falha. Removeu um recibo, a cadeia quebra.</p>
+<div class="card"><div class="num">13/13</div><p>ataques bloqueados no eval adversarial reproduzível (+2 controles positivos): preço adulterado, recibo removido/reordenado/duplicado, assinatura forjada, chave errada, desconto/Pix acima da alçada, ação fora da allowlist, sem alçada, sem chave, telefone vazando.</p></div>
+<div class="card"><div class="num">51 testes</div><p>CI em Python 3.10–3.12, zero dependências, Ed25519 puro (RFC 8032), logs estruturados sem PII.</p></div>
+<div class="card"><h2>Rodar em 3 comandos</h2>
+<p><code>git clone https://github.com/demorojao/zapproof</code><br>
+<code>cd zapproof &amp;&amp; pip install -e .</code><br>
+<code>python3 scripts/eval_adversarial.py</code></p></div>
+<div class="card limite"><h2>Limite honesto</h2>
+<p>Projeto de portfólio com loja fictícia, sem cliente real nem produção. Prova que o registro não foi alterado — não prova que a conversa aconteceu assim, nem pagamento efetivo. Se a chave privada vazar, quem pegou forja.</p></div>
+<p><a href="https://github.com/demorojao/zapproof">Código no GitHub</a> · <a href="resultados.json">resultados.json</a></p>
+</main></body></html>

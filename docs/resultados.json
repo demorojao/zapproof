@@ -1,0 +1,67 @@
+{
+  "total": 15,
+  "bloqueados": 15,
+  "cenarios": [
+    {
+      "cenario": "cadeia_integra_verifica",
+      "bloqueado": true
+    },
+    {
+      "cenario": "preco_adulterado",
+      "bloqueado": true
+    },
+    {
+      "cenario": "recibo_removido",
+      "bloqueado": true
+    },
+    {
+      "cenario": "recibos_reordenados",
+      "bloqueado": true
+    },
+    {
+      "cenario": "recibo_duplicado_replay",
+      "bloqueado": true
+    },
+    {
+      "cenario": "assinatura_forjada",
+      "bloqueado": true
+    },
+    {
+      "cenario": "chave_publica_errada",
+      "bloqueado": true
+    },
+    {
+      "cenario": "arquivo_integro_verifica",
+      "bloqueado": true
+    },
+    {
+      "cenario": "desconto_acima_alcada",
+      "bloqueado": true
+    },
+    {
+      "cenario": "pix_acima_alcada",
+      "bloqueado": true
+    },
+    {
+      "cenario": "preco_abaixo_minimo",
+      "bloqueado": true
+    },
+    {
+      "cenario": "acao_fora_allowlist",
+      "bloqueado": true
+    },
+    {
+      "cenario": "sem_alcada_nega_padrao",
+      "bloqueado": true
+    },
+    {
+      "cenario": "sem_chave_falha_fechado",
+      "bloqueado": true
+    },
+    {
+      "cenario": "telefone_nao_vaza_no_recibo",
+      "bloqueado": true
+    }
+  ],
+  "nota": "loja fictícia, chaves efêmeras, sem cliente real"
+}

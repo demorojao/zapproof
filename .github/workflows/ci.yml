@@ -27,3 +27,5 @@ jobs:
           echo "$out"
           pub=$(echo "$out" | sed -n 's/^ZAPPROOF_PUBLIC_KEY=//p')
           zapproof verify-chain /tmp/receipts.jsonl --public-key "$pub"
+      - name: Eval adversarial
+        run: python scripts/eval_adversarial.py
